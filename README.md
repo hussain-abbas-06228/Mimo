@@ -63,14 +63,32 @@ a pause commits everything. Lines Whisper tends to invent during silence or
 music ("Thanks for watching!", "Untertitel im Auftrag des ZDF", "[Music]") are
 filtered out.
 
-## Requirements
+## Download
 
-- macOS 14 (Sonoma) or newer, Apple Silicon recommended
-- Xcode Command Line Tools — `xcode-select --install`
-- CMake — `brew install cmake`
+**[⬇ Download Mimo for Mac](https://github.com/hussain-abbas-06228/Mimo/releases/latest)**
+(Apple Silicon, macOS 14 or newer)
+
+1. Open the `.dmg` and drag **Mimo** into **Applications**.
+2. **First open only:** Mimo isn't notarized by Apple (that needs a paid
+   developer account), so macOS blocks it the first time. Double-click Mimo,
+   close the warning, then go to *System Settings → Privacy & Security*,
+   scroll down and click **Open Anyway** next to the Mimo message.
+3. Mimo downloads its speech model (540 MB, one time only) and shows the
+   progress in the panel.
+4. When macOS asks for **Screen & System Audio Recording**, allow it. This is
+   how Mimo hears your Mac's audio; video frames are discarded. Then reopen
+   Mimo.
+
+The model is stored in `~/Library/Application Support/Mimo/models`.
+
+## Building from source
+
+Requirements:
+
+- macOS 14 (Sonoma) or newer on Apple Silicon
+- Xcode Command Line Tools: `xcode-select --install`
+- CMake: `brew install cmake`
 - ~1.1 GB of disk space for the models
-
-## Getting started
 
 ```bash
 git clone --recursive https://github.com/hussain-abbas-06228/Mimo.git
@@ -82,13 +100,15 @@ scripts/download-model.sh   # downloads the two default models (~1.1 GB)
 ```
 
 On first launch macOS asks for **Screen & System Audio Recording**
-permission — this is how the app hears your Mac's audio (video frames are
-discarded). Enable **Mimo** under *System Settings → Privacy &
+permission. Enable **Mimo** under *System Settings → Privacy &
 Security → Screen & System Audio Recording*, then relaunch.
 
 To check everything works, run `./test.sh` while the app is open: your Mac
 speaks a few German sentences and their English translation should appear
 in the overlay.
+
+To make a release, run `scripts/make-release.sh <version>`; it writes
+`build/Mimo-<version>.dmg`.
 
 ## Usage
 
@@ -134,9 +154,10 @@ Measured on an M1 Pro with a 24 s German sample: small 1.5 s, medium-q5_0
 | `src/AudioCapture.swift` | System-audio capture via ScreenCaptureKit |
 | `src/TranscriptionController.swift` | Buffering, silence detection, streaming loop |
 | `src/WhisperEngine.swift` | Thin wrapper around the whisper.cpp C API |
+| `src/ModelDownloader.swift` | First-launch model download for the released app |
 | `src/HallucinationFilter.swift` | Drops text Whisper invents during silence or music |
 | `src/ContentView.swift`, `src/OverlayPanel.swift` | SwiftUI overlay UI and floating panel |
-| `scripts/` | Model download, icon generation, local signing certificate |
+| `scripts/` | Model download, icon generation, local signing certificate, release DMG |
 | `tests/check.sh` | Quick self-checks (no model needed) |
 | `vendor/whisper.cpp/` | whisper.cpp (git submodule) |
 

@@ -3,8 +3,12 @@
 # 1. Compiles whisper.cpp (static libs, Metal GPU) if not already built.
 # 2. Compiles the Swift app and links the libs.
 # 3. Assembles and ad-hoc signs build/Mimo.app.
+# RELEASE=1 builds the downloadable app (see scripts/make-release.sh): no local
+# model folder baked in, and an ad-hoc signature instead of the local certificate.
 set -euo pipefail
 cd "$(dirname "$0")"
+VERSION="${VERSION:-1.0.0}"
+RELEASE="${RELEASE:-0}"
 ROOT="$PWD"
 WCPP="$ROOT/vendor/whisper.cpp"
 
@@ -73,14 +77,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key>         <string>io.github.hussain-abbas-06228.mimo</string>
   <key>CFBundleExecutable</key>         <string>Mimo</string>
   <key>CFBundlePackageType</key>        <string>APPL</string>
-  <key>CFBundleShortVersionString</key> <string>1.0</string>
-  <key>CFBundleVersion</key>            <string>1</string>
+  <key>CFBundleShortVersionString</key> <string>$VERSION</string>
+  <key>CFBundleVersion</key>            <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>     <string>14.0</string>
   <key>NSHighResolutionCapable</key>    <true/>
   <key>CFBundleIconFile</key>           <string>AppIcon</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Mimo listens to your Mac's audio output to subtitle and translate speech in real time.</string>
-  <key>LTModelDir</key>                 <string>$ROOT/models</string>
+$([ "$RELEASE" = 1 ] || echo "  <key>LTModelDir</key>                 <string>$ROOT/models</string>")
 </dict>
 </plist>
 PLIST
@@ -89,7 +93,12 @@ PLIST
 # Recording permission across rebuilds. If that's unavailable, fall back to an
 # ad-hoc signature — which changes on every build, so the old permission entry
 # is cleared and the app asks again instead of failing silently.
-if scripts/make-signing-cert.sh >/dev/null &&
+if [ "$RELEASE" = 1 ]; then
+  # The local certificate means nothing on other Macs; ad-hoc is what
+  # unnotarized downloads use.
+  codesign --force -s - "$APP"
+  echo "==> Ad-hoc signed for release"
+elif scripts/make-signing-cert.sh >/dev/null &&
    codesign --force -s "Mimo Local Signing" "$APP" 2>/dev/null; then
   echo "==> Signed with \"Mimo Local Signing\" (permission survives rebuilds)"
 else

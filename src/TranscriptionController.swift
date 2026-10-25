@@ -52,8 +52,10 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
     @Published var notice: String?
 
     private let capture = AudioCaptureManager()
-    private let translateModelPath: String
-    private let transcribeModelPath: String
+    /// Empty until a model exists (first launch downloads one). Set them before
+    /// calling start(); they're read on the inference queue afterwards.
+    var translateModelPath: String
+    var transcribeModelPath: String
     /// Engines cached by model path — EN and DE modes may use different models.
     private var engines: [String: WhisperEngine] = [:]
 
@@ -115,7 +117,7 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
     }
 
     func start() {
-        guard !isRunning else { return }
+        guard !isRunning, !translateModelPath.isEmpty else { return }
         let translate = translateToEnglish
         status = .loadingModel
 

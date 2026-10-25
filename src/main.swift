@@ -20,23 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         buildStatusItem()
         registerHotKey(Self.savedCombo)
 
-        guard let models = Self.findModels() else {
-            let alert = NSAlert()
-            alert.messageText = "Whisper model not found"
-            alert.informativeText = """
-            Could not find a ggml-*.bin model file.
-
-            Run scripts/download-model.sh in the project folder, \
-            or set the WHISPER_MODEL environment variable to a model path.
-            """
-            alert.runModal()
-            NSApp.terminate(nil)
-            return
-        }
-
+        let models = Self.findModels()
         let controller = TranscriptionController(
-            translateModelPath: models.translate,
-            transcribeModelPath: models.transcribe
+            translateModelPath: models?.translate ?? "",
+            transcribeModelPath: models?.transcribe ?? ""
         )
         self.controller = controller
 
@@ -64,7 +51,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
 
         // Kick off capture immediately so the permission prompt appears on first launch.
-        controller.start()
+        if models != nil { controller.start() } else { downloadModel() }
+    }
+
+    /// First launch of the downloadable app: fetch the speech model, then start.
+    private func downloadModel() {
+        guard let controller else { return }
+        controller.notice = "Downloading the speech model (one time only)…"
+        var shownPercent = -1
+        ModelDownloader.download(progress: { done, total in
+            guard total > 0 else { return }
+            let percent = Int(done * 100 / total)
+            guard percent != shownPercent else { return }
+            shownPercent = percent
+            controller.notice = "Downloading the speech model (one time only)… " +
+                "\(percent)% of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
+        }, completion: { result in
+            switch result {
+            case .success(let path):
+                controller.translateModelPath = path
+                controller.transcribeModelPath = path
+                controller.notice = nil
+                controller.start()
+            case .failure(let error):
+                controller.notice = "Couldn't download the speech model: \(error.localizedDescription) " +
+                    "Check your internet connection, then quit and reopen Mimo."
+            }
+        })
     }
 
     // MARK: - Show / hide (the panel hides instead of quitting)
@@ -270,7 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// turbo > large > medium > small > base > tiny.
     ///
     /// Lookup dirs: $WHISPER_MODEL (exact file, used for both modes) →
-    /// app bundle Resources/models → LTModelDir from Info.plist.
+    /// app bundle Resources/models → LTModelDir from Info.plist (development
+    /// builds) → ~/Library/Application Support/Mimo/models (downloaded models).
     static func findModels() -> (translate: String, transcribe: String)? {
         let fm = FileManager.default
 
@@ -286,6 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let dir = Bundle.main.object(forInfoDictionaryKey: "LTModelDir") as? String {
             dirs.append(dir)
         }
+        dirs.append(ModelDownloader.directory.path)
 
         var bins: [String] = []
         for dir in dirs {
