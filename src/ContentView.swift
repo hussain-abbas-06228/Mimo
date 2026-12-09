@@ -54,6 +54,7 @@ struct ContentView: View {
     @ObservedObject var controller: TranscriptionController
     @AppStorage("bgOpacity") private var bgOpacity: Double = 0.40
     @AppStorage("fontSize") private var fontSize: Double = 21
+    @AppStorage("hideWhenSharing") private var hideWhenSharing = false
 
     var body: some View {
         ZStack {
@@ -71,6 +72,11 @@ struct ContentView: View {
                     .frame(height: 1)
 
                 transcript
+            }
+        }
+        .onChange(of: hideWhenSharing, initial: true) {
+            for w in NSApp.windows where w is OverlayPanel {
+                w.sharingType = hideWhenSharing ? .none : .readOnly
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -165,6 +171,16 @@ struct ContentView: View {
                 }
             }
 
+            controlButton(
+                icon: hideWhenSharing ? "eye.slash" : "eye",
+                tint: hideWhenSharing ? .orange : .white,
+                help: hideWhenSharing
+                    ? "Hidden from screen sharing and recordings — click to show it"
+                    : "Visible when you share your screen — click to hide it from others"
+            ) {
+                hideWhenSharing.toggle()
+            }
+
             controlButton(icon: "trash", help: "Clear transcript") {
                 controller.clear()
             }
@@ -216,9 +232,9 @@ struct ContentView: View {
 
     /// Whole transcript including the live line, or nil (with a beep) if empty.
     private var transcriptText: String? {
-        let lines = controller.committed + (controller.partial.isEmpty ? [] : [controller.partial])
-        guard !lines.isEmpty else { NSSound.beep(); return nil }
-        return lines.joined(separator: "\n\n")
+        let text = controller.transcriptText
+        guard !text.isEmpty else { NSSound.beep(); return nil }
+        return text
     }
 
     private func copyTranscript() {
@@ -309,8 +325,12 @@ struct ContentView: View {
                         emptyState
                     }
 
-                    ForEach(Array(controller.committed.enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                    ForEach(Array(controller.committed.enumerated()), id: \.offset) { i, line in
+                        if line.speaker != nil,
+                           line.speaker != (i > 0 ? controller.committed[i - 1].speaker : nil) {
+                            speakerLabel(line.speaker!)
+                        }
+                        Text(line.text)
                             .font(.system(size: fontSize, weight: .medium, design: .rounded))
                             .foregroundStyle(.white.opacity(0.94))
                             .lineSpacing(3)
@@ -319,6 +339,9 @@ struct ContentView: View {
                     }
 
                     if !controller.partial.isEmpty {
+                        if let s = controller.partialSpeaker, s != controller.committed.last?.speaker {
+                            speakerLabel(s)
+                        }
                         Text(controller.partial)
                             .font(.system(size: fontSize, weight: .medium, design: .rounded))
                             .foregroundStyle(.white.opacity(0.50))
@@ -339,6 +362,20 @@ struct ContentView: View {
                 proxy.scrollTo("bottom")
             }
         }
+    }
+
+    private static let speakerColors: [Color] = [
+        Color(red: 1, green: 0.55, blue: 0.45), Color(red: 0.45, green: 0.7, blue: 1),
+        .mint, .yellow, .purple, .pink, .cyan, .orange,
+    ]
+
+    /// Coloured name above a speaker's lines; the same name always gets the same colour.
+    private func speakerLabel(_ name: String) -> some View {
+        let hash = name.unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) }
+        return Text(name)
+            .font(.system(size: max(11, fontSize * 0.6), weight: .bold, design: .rounded))
+            .foregroundStyle(Self.speakerColors[abs(hash) % Self.speakerColors.count])
+            .padding(.top, 4)
     }
 
     private var emptyState: some View {

@@ -16,6 +16,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var hotKey: HotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Debug: `open Mimo.app --args --ax-dump <folder>` writes the Teams
+        // accessibility tree there every 2 s (dump-1.txt, dump-2.txt, …).
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--ax-dump"), i + 1 < args.count {
+            TeamsSpeakers.requestAccess()
+            var n = 0
+            Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+                n += 1
+                try? TeamsSpeakers.dump().write(toFile: "\(args[i + 1])/dump-\(n).txt",
+                                                atomically: true, encoding: .utf8)
+            }
+        }
         buildMenu()
         buildStatusItem()
         registerHotKey(Self.savedCombo)

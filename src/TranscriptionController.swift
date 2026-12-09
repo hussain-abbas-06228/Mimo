@@ -19,8 +19,24 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
         case error(String)
     }
 
-    @Published var committed: [String] = []
+    /// One finished transcript line and who said it (a Teams participant
+    /// name, or nil when no meeting app told us).
+    struct Line: Equatable {
+        var text: String
+        var speaker: String?
+    }
+
+    @Published var committed: [Line] = []
     @Published var partial: String = ""
+    @Published var partialSpeaker: String?
+
+    /// Whole transcript including the live line, "Name: text" paragraphs; "" when empty.
+    var transcriptText: String {
+        let lines = committed + (partial.isEmpty ? [] : [Line(text: partial, speaker: partialSpeaker)])
+        return lines.map { line in
+            line.speaker.map { "\($0): \(line.text)" } ?? line.text
+        }.joined(separator: "\n\n")
+    }
     @Published var status: Status = .idle
     @Published var translateToEnglish: Bool =
         UserDefaults.standard.object(forKey: "translateToEnglish") as? Bool ?? true {
@@ -64,6 +80,14 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private let inferenceQueue = DispatchQueue(label: "mimo.inference", qos: .userInitiated)
     private var inferenceBusy = false
+    /// Samples received since start; with buffer.count it gives each buffered
+    /// sample an absolute position. Guarded by bufferLock.
+    private var totalSamples = 0
+    /// Who Teams showed as speaking, stamped with the audio position at the
+    /// time. Guarded by bufferLock.
+    private var speakerTrack: [(at: Int, names: [String])] = []
+    private var speakerTimer: DispatchSourceTimer?
+    private let speakerQueue = DispatchQueue(label: "mimo.speakers", qos: .utility)
 
     private let sampleRate = 16000
     private var minSamples: Int { sampleRate * 3 / 2 }        // 1.5 s before first run
@@ -81,6 +105,7 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             self.bufferLock.lock()
             self.buffer.append(contentsOf: samples)
+            self.totalSamples += samples.count
             // Hard safety cap: never hold more than 30 s of audio.
             let cap = self.sampleRate * 30
             if self.buffer.count > cap {
@@ -146,16 +171,22 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
     func stop() {
         timer?.cancel()
         timer = nil
+        speakerTimer?.cancel()
+        speakerTimer = nil
         Task { await capture.stop() }
         bufferLock.lock()
         buffer.removeAll()
         bufferLock.unlock()
         isRunning = false
         status = .idle
-        if !partial.isEmpty {
-            committed.append(partial)
-            partial = ""
-        }
+        commitPartial()
+    }
+
+    private func commitPartial() {
+        guard !partial.isEmpty else { return }
+        committed.append(Line(text: partial, speaker: partialSpeaker))
+        partial = ""
+        partialSpeaker = nil
     }
 
     /// Frees the Whisper models. Must run before the app exits: ggml aborts
@@ -168,6 +199,7 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
     func clear() {
         committed.removeAll()
         partial = ""
+        partialSpeaker = nil
     }
 
     // MARK: - Inference loop
@@ -178,6 +210,36 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
+
+        // Speaker names come from Teams via Accessibility: ask once if Teams is installed.
+        if !TeamsSpeakers.isTrusted,
+           NSWorkspace.shared.urlForApplication(withBundleIdentifier: TeamsSpeakers.bundleID) != nil {
+            TeamsSpeakers.requestAccess()
+        }
+        // Ask Teams who is talking ~3× a second; each check takes ~0.2 s.
+        let s = DispatchSource.makeTimerSource(queue: speakerQueue)
+        s.schedule(deadline: .now(), repeating: 0.3)
+        s.setEventHandler { [weak self] in
+            guard let self, let names = TeamsSpeakers.speaking() else { return }
+            self.bufferLock.lock()
+            self.speakerTrack.append((self.totalSamples, names))
+            // Keep only what still overlaps buffered audio.
+            let oldest = self.totalSamples - self.buffer.count
+            self.speakerTrack.removeAll { $0.at < oldest - self.sampleRate }
+            self.bufferLock.unlock()
+        }
+        s.resume()
+        speakerTimer = s
+    }
+
+    /// The participant Teams showed speaking most often while the audio at
+    /// absolute positions `range` was playing.
+    private func speaker(in range: Range<Int>) -> String? {
+        bufferLock.lock()
+        let hits = speakerTrack.filter { range.contains($0.at) }.flatMap(\.names)
+        bufferLock.unlock()
+        return Dictionary(hits.map { ($0, 1) }, uniquingKeysWith: +)
+            .max { $0.value < $1.value }?.key
     }
 
     private func tick() {
@@ -185,6 +247,7 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
         bufferLock.lock()
         let (translate, language) = settings
         let window = buffer
+        let windowStart = totalSamples - buffer.count
         bufferLock.unlock()
 
         guard let engine = engineFor(translate: translate) else { return }
@@ -198,12 +261,7 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
         // Pure silence: don't waste GPU cycles, just trim the buffer.
         if wholeWindowSilent {
             consume(window.count - sampleRate / 4)
-            DispatchQueue.main.async {
-                if !self.partial.isEmpty {
-                    self.committed.append(self.partial)
-                    self.partial = ""
-                }
-            }
+            DispatchQueue.main.async { self.commitPartial() }
             return
         }
 
@@ -213,13 +271,19 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
 
         let step = plan(segments: segments, windowCount: window.count, trailingSilent: trailingSilent)
         if step.consume > 0 { consume(step.consume) }
+        // The committed text came from the consumed audio, the live line from the rest.
+        let cut = windowStart + step.consume
+        let line = step.commit.map { Line(text: $0, speaker: speaker(in: windowStart..<cut)) }
+        let live = step.partial.isEmpty ? nil
+            : speaker(in: cut..<windowStart + window.count)
         DispatchQueue.main.async {
             // Skip exact repeats — a stuck Whisper sometimes emits the same line twice.
-            if let line = step.commit, line != self.committed.last { self.committed.append(line) }
+            if let line, line.text != self.committed.last?.text { self.committed.append(line) }
             if self.committed.count > 300 {
                 self.committed.removeFirst(self.committed.count - 300)
             }
             self.partial = step.partial
+            self.partialSpeaker = live
         }
     }
 
