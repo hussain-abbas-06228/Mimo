@@ -37,6 +37,22 @@ final class TranscriptionController: ObservableObject, @unchecked Sendable {
             line.speaker.map { "\($0): \(line.text)" } ?? line.text
         }.joined(separator: "\n\n")
     }
+
+    /// The transcript as Markdown: a dated heading, then each speaker's lines
+    /// under their bold name. "" when empty.
+    var transcriptMarkdown: String {
+        let lines = committed + (partial.isEmpty ? [] : [Line(text: partial, speaker: partialSpeaker)])
+        guard !lines.isEmpty else { return "" }
+        let date = DateFormatter.localizedString(from: Date(), dateStyle: .long, timeStyle: .short)
+        var md = "# Meeting transcript\n\n_\(date) · by Mimo_\n"
+        for (i, line) in lines.enumerated() {
+            if let name = line.speaker, i == 0 || lines[i - 1].speaker != name {
+                md += "\n**\(name)**\n"
+            }
+            md += "\n\(line.text)\n"
+        }
+        return md
+    }
     @Published var status: Status = .idle
     @Published var translateToEnglish: Bool =
         UserDefaults.standard.object(forKey: "translateToEnglish") as? Bool ?? true {

@@ -169,6 +169,7 @@ struct ContentView: View {
                 controlButton(icon: "square.and.arrow.down", help: "Save transcript as a text file") {
                     saveTranscript()
                 }
+                shareMenu
             }
 
             controlButton(
@@ -241,6 +242,96 @@ struct ContentView: View {
         guard let text = transcriptText else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    // MARK: - Share to an app
+
+    /// AI apps offered in the Share menu when installed. None of them take a
+    /// share-sheet item, so Mimo copies the transcript .md file and opens the app.
+    private static let aiApps = [
+        ("Claude", "com.anthropic.claudefordesktop"),
+        ("ChatGPT", "com.openai.chat"),
+        ("Muse", "com.meta.endo"),
+        ("Perplexity", "ai.perplexity.mac"),
+    ]
+
+    private var shareMenu: some View {
+        Menu {
+            ForEach(Self.aiApps.filter {
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.1) != nil
+            }, id: \.1) { name, id in
+                Button("Open in \(name)") {
+                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                        copyAndOpen(app: url, name: name)
+                    }
+                }
+            }
+            Button("Other app…") { pickApp() }
+            Divider()
+            Button("More (Mail, Notes, Messages…)") { shareSheet() }
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: 24, height: 22)
+        .modifier(ControlGlass(shape: RoundedRectangle(cornerRadius: 6, style: .continuous)))
+        .help("Share the transcript with Claude, ChatGPT or any other app")
+    }
+
+    /// Writes the transcript to a Markdown file in the temporary folder, or nil
+    /// (with a beep) if there's nothing to share yet.
+    private func transcriptFile() -> URL? {
+        let md = controller.transcriptMarkdown
+        guard !md.isEmpty else { NSSound.beep(); return nil }
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HH.mm"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Mimo")
+        let file = dir.appendingPathComponent("Mimo transcript \(stamp.string(from: Date())).md")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try md.write(to: file, atomically: true, encoding: .utf8)
+            return file
+        } catch {
+            NSAlert(error: error).runModal()
+            return nil
+        }
+    }
+
+    /// Copies the transcript as a .md file, opens the app and tells the user to paste.
+    private func copyAndOpen(app url: URL, name: String) {
+        guard let file = transcriptFile() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([file as NSURL])
+        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        let message = "Transcript file copied. Press ⌘V in \(name) to attach it."
+        controller.notice = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            if controller.notice == message { controller.notice = nil }
+        }
+    }
+
+    private func pickApp() {
+        guard !controller.transcriptMarkdown.isEmpty else { NSSound.beep(); return }
+        let open = NSOpenPanel()
+        open.allowedContentTypes = [.application]
+        open.directoryURL = URL(fileURLWithPath: "/Applications")
+        open.prompt = "Open"
+        open.message = "Choose an app to paste the transcript into"
+        NSApp.activate(ignoringOtherApps: true)  // the overlay never activates the app itself
+        guard open.runModal() == .OK, let url = open.url else { return }
+        copyAndOpen(app: url, name: url.deletingPathExtension().lastPathComponent)
+    }
+
+    /// The standard macOS share menu, shown at the mouse pointer.
+    private func shareSheet() {
+        guard let file = transcriptFile(),
+              let view = NSApp.windows.first(where: { $0 is OverlayPanel })?.contentView
+        else { return }
+        let point = view.convert(view.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        NSSharingServicePicker(items: [file])
+            .show(relativeTo: NSRect(origin: point, size: .zero), of: view, preferredEdge: .minY)
     }
 
     private func saveTranscript() {
